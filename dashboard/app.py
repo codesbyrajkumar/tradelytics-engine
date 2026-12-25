@@ -138,8 +138,48 @@ with st.sidebar:
             else:
                 st.error(f"Benchmark failed (exit {code}): {err or out}")
 
+REQUIRED_CSV_COLUMNS = {
+    "scenario",
+    "queue_type",
+    "mode",
+    "regime",
+    "messages_generated",
+    "queue_capacity",
+    "messages_per_sec",
+    "elapsed_ns",
+    "peak_utilization_pct",
+    "messages_dropped",
+    "producer_retries",
+    "queue_p50_ns",
+    "queue_p90_ns",
+    "queue_p95_ns",
+    "queue_p99_ns",
+    "queue_p999_ns",
+    "e2e_p50_ns",
+    "e2e_p90_ns",
+    "e2e_p95_ns",
+    "e2e_p99_ns",
+    "e2e_p999_ns",
+}
+
 if uploaded_file is not None:
-    raw_df = pd.read_csv(uploaded_file)
+    try:
+        candidate_df = pd.read_csv(uploaded_file)
+        missing_cols = sorted(REQUIRED_CSV_COLUMNS - set(candidate_df.columns))
+        if candidate_df.empty:
+            st.error("Uploaded CSV is empty. Showing default benchmark dataset instead.")
+            raw_df = load_benchmark_csv(DEFAULT_CSV_PATH)
+        elif missing_cols:
+            st.error(
+                "Uploaded CSV is missing required tradelytics-engine columns: "
+                f"`{', '.join(missing_cols)}`. Showing default benchmark dataset instead."
+            )
+            raw_df = load_benchmark_csv(DEFAULT_CSV_PATH)
+        else:
+            raw_df = candidate_df
+    except Exception as exc:
+        st.error(f"Could not parse uploaded CSV ({exc}). Showing default benchmark dataset instead.")
+        raw_df = load_benchmark_csv(DEFAULT_CSV_PATH)
 else:
     raw_df = load_benchmark_csv(DEFAULT_CSV_PATH)
 
