@@ -4,6 +4,10 @@ cmake-build-*/
 .cache/
 .vscode/
 .idea/
+.venv/
+dashboard/.venv/
+__pycache__/
+*.pyc
 compile_commands.json
 *.o
 *.a
@@ -11,5 +15,4 @@ compile_commands.json
 *.out
 *.profraw
 *.profdata
-reports/*.csv
-reports/*.png
+reports/*.bin

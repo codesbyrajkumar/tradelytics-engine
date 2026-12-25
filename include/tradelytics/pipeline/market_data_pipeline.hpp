@@ -31,6 +31,7 @@ struct PipelineConfig {
     int producer_cpu_core{-1};
     int consumer_cpu_core{-1};
     bool track_queue_depth{true};
+    bool enable_timestamps{true};
 };
 
 struct PipelineStats {
@@ -101,6 +102,8 @@ public:
         bool consumer_affinity_ok = false;
         std::size_t peak_depth = 0U;
         SequenceTracker tracker{1U};
+        const bool need_producer_clock =
+            config_.enable_timestamps || (generator.config().target_rate_per_sec > 0U);
 
         const core::TimestampNs start_ns = core::monotonic_now_ns();
 
@@ -116,31 +119,32 @@ public:
             std::uint64_t decode_errs = 0U;
 
             auto process_frame = [&]() {
-                const core::TimestampNs dequeued_ns = core::monotonic_now_ns();
+                const core::TimestampNs dequeued_ns =
+                    config_.enable_timestamps ? core::monotonic_now_ns() : 0U;
                 ++popped;
-                consumer_counters_.popped.store(popped, std::memory_order_relaxed);
 
                 const protocol::DecodeResult res = protocol::decode_frame(frame);
-                if (!res.ok()) {
+                if (!res.ok()) [[unlikely]] {
                     ++decode_errs;
-                    consumer_counters_.decode_errors.store(
-                        decode_errs, std::memory_order_relaxed);
                     return;
                 }
 
                 ++decoded;
-                consumer_counters_.decoded.store(decoded, std::memory_order_relaxed);
+                if ((decoded & 63U) == 0U) [[unlikely]] {
+                    consumer_counters_.popped.store(popped, std::memory_order_relaxed);
+                    consumer_counters_.decoded.store(decoded, std::memory_order_relaxed);
+                }
                 (void)tracker.on_sequence(res.message.sequence_number);
                 handler(res.message, dequeued_ns);
             };
 
             while (true) {
-                if (queue_.try_pop(frame)) {
+                if (queue_.try_pop(frame)) [[likely]] {
                     process_frame();
                     continue;
                 }
 
-                if (producer_done_.load(std::memory_order_acquire)) {
+                if (producer_done_.load(std::memory_order_acquire)) [[unlikely]] {
                     while (queue_.try_pop(frame)) {
                         process_frame();
                     }
@@ -153,6 +157,10 @@ public:
                     std::this_thread::yield();
                 }
             }
+
+            consumer_counters_.popped.store(popped, std::memory_order_relaxed);
+            consumer_counters_.decoded.store(decoded, std::memory_order_relaxed);
+            consumer_counters_.decode_errors.store(decode_errs, std::memory_order_relaxed);
         });
 
         std::thread producer_thread([&]() {
@@ -170,12 +178,13 @@ public:
             std::uint64_t retries = 0U;
 
             while (!stop_requested_.load(std::memory_order_acquire) && generator.has_next()) {
-                const core::TimestampNs now_ns = core::monotonic_now_ns();
+                const core::TimestampNs now_ns =
+                    need_producer_clock ? core::monotonic_now_ns() : 0U;
                 const market::MarketMessage msg = generator.next(now_ns);
                 ++generated;
 
                 const protocol::EncodeResult enc = protocol::encode_frame(msg, frame);
-                if (!enc.ok()) {
+                if (!enc.ok()) [[unlikely]] {
                     ++encode_errs;
                     continue;
                 }
@@ -185,9 +194,11 @@ public:
                     frame, config_.backpressure_policy, stop_requested_);
                 retries += push_res.retries;
 
-                if (push_res.pushed) {
+                if (push_res.pushed) [[likely]] {
                     ++pushed;
-                    producer_counters_.pushed.store(pushed, std::memory_order_relaxed);
+                    if ((pushed & 63U) == 0U) [[unlikely]] {
+                        producer_counters_.pushed.store(pushed, std::memory_order_relaxed);
+                    }
                     if (config_.track_queue_depth) {
                         const std::size_t depth = queue_.size();
                         if (depth > peak_depth) {
@@ -200,7 +211,7 @@ public:
                 }
 
                 const std::uint64_t delay_ns = generator.inter_message_delay_ns();
-                if (delay_ns > 0U) {
+                if (delay_ns > 0U) [[unlikely]] {
                     const core::TimestampNs target_ns = now_ns + delay_ns;
                     while (!stop_requested_.load(std::memory_order_acquire) &&
                            core::monotonic_now_ns() < target_ns) {
@@ -212,6 +223,8 @@ public:
             producer_counters_.generated.store(generated, std::memory_order_relaxed);
             producer_counters_.encoded.store(encoded, std::memory_order_relaxed);
             producer_counters_.encode_errors.store(encode_errs, std::memory_order_relaxed);
+            producer_counters_.pushed.store(pushed, std::memory_order_relaxed);
+            producer_counters_.dropped.store(dropped, std::memory_order_relaxed);
             producer_counters_.retries.store(retries, std::memory_order_relaxed);
             producer_done_.store(true, std::memory_order_release);
         });

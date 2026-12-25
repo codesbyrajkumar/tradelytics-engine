@@ -6,8 +6,8 @@ namespace tradelytics::protocol {
 
 namespace {
 
-constexpr std::array<std::uint32_t, 256> make_crc32_table() noexcept {
-    std::array<std::uint32_t, 256> table{};
+constexpr std::array<std::array<std::uint32_t, 256>, 8> make_crc32_tables() noexcept {
+    std::array<std::array<std::uint32_t, 256>, 8> tables{};
     for (std::uint32_t i = 0U; i < 256U; ++i) {
         std::uint32_t crc = i;
         for (int bit = 0; bit < 8; ++bit) {
@@ -17,12 +17,28 @@ constexpr std::array<std::uint32_t, 256> make_crc32_table() noexcept {
                 crc >>= 1U;
             }
         }
-        table[i] = crc;
+        tables[0][i] = crc;
     }
-    return table;
+
+    for (std::size_t slice = 1U; slice < 8U; ++slice) {
+        for (std::uint32_t i = 0U; i < 256U; ++i) {
+            const std::uint32_t prev = tables[slice - 1U][i];
+            tables[slice][i] = (prev >> 8U) ^ tables[0][prev & 0xFFU];
+        }
+    }
+
+    return tables;
 }
 
-inline constexpr std::array<std::uint32_t, 256> kCrc32Table = make_crc32_table();
+inline constexpr std::array<std::array<std::uint32_t, 256>, 8> kCrc32Tables =
+    make_crc32_tables();
+
+constexpr std::uint32_t read_le32(const std::uint8_t* src) noexcept {
+    return static_cast<std::uint32_t>(src[0]) |
+           (static_cast<std::uint32_t>(src[1]) << 8U) |
+           (static_cast<std::uint32_t>(src[2]) << 16U) |
+           (static_cast<std::uint32_t>(src[3]) << 24U);
+}
 
 constexpr void write_be16(std::uint8_t* dst, std::uint16_t value) noexcept {
     dst[0] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
@@ -89,27 +105,48 @@ constexpr std::size_t expected_payload_size(market::MessageType type) noexcept {
 
 std::uint32_t compute_crc32(std::span<const std::uint8_t> data) noexcept {
     std::uint32_t crc = 0xFFFFFFFFU;
-    for (const std::uint8_t byte : data) {
-        const std::uint32_t index = (crc ^ static_cast<std::uint32_t>(byte)) & 0xFFU;
-        crc = (crc >> 8U) ^ kCrc32Table[index];
+    const std::uint8_t* ptr = data.data();
+    std::size_t remaining = data.size();
+
+    while (remaining >= 8U) {
+        const std::uint32_t first = crc ^ read_le32(ptr);
+        const std::uint32_t second = read_le32(ptr + 4);
+        crc = kCrc32Tables[7][first & 0xFFU] ^
+              kCrc32Tables[6][(first >> 8U) & 0xFFU] ^
+              kCrc32Tables[5][(first >> 16U) & 0xFFU] ^
+              kCrc32Tables[4][(first >> 24U) & 0xFFU] ^
+              kCrc32Tables[3][second & 0xFFU] ^
+              kCrc32Tables[2][(second >> 8U) & 0xFFU] ^
+              kCrc32Tables[1][(second >> 16U) & 0xFFU] ^
+              kCrc32Tables[0][(second >> 24U) & 0xFFU];
+        ptr += 8;
+        remaining -= 8U;
     }
+
+    while (remaining > 0U) {
+        const std::uint32_t index = (crc ^ static_cast<std::uint32_t>(*ptr)) & 0xFFU;
+        crc = (crc >> 8U) ^ kCrc32Tables[0][index];
+        ++ptr;
+        --remaining;
+    }
+
     return crc ^ 0xFFFFFFFFU;
 }
 
 EncodeResult encode(
     const market::MarketMessage& message,
     std::span<std::uint8_t> output) noexcept {
-    if (!market::is_valid_message(message)) {
+    if (!market::is_valid_message(message)) [[unlikely]] {
         return EncodeResult{ProtocolError::InvalidPayloadData, 0U};
     }
 
     const std::size_t payload_size = expected_payload_size(message.type);
-    if (payload_size == 0U) {
+    if (payload_size == 0U) [[unlikely]] {
         return EncodeResult{ProtocolError::UnknownMessageType, 0U};
     }
 
     const std::size_t total_size = kHeaderSize + payload_size + kChecksumSize;
-    if (output.size() < total_size) {
+    if (output.size() < total_size) [[unlikely]] {
         return EncodeResult{ProtocolError::BufferTooSmall, 0U};
     }
 
@@ -169,39 +206,39 @@ EncodeResult encode_frame(
 }
 
 DecodeResult decode(std::span<const std::uint8_t> input) noexcept {
-    if (input.size() < kHeaderSize + kChecksumSize) {
+    if (input.size() < kHeaderSize + kChecksumSize) [[unlikely]] {
         return DecodeResult{ProtocolError::BufferTooSmall, 0U, {}};
     }
 
     const std::uint8_t* ptr = input.data();
-    if (read_be16(ptr + 0) != kProtocolMagic) {
+    if (read_be16(ptr + 0) != kProtocolMagic) [[unlikely]] {
         return DecodeResult{ProtocolError::InvalidMagic, 0U, {}};
     }
 
-    if (ptr[2] != kProtocolVersion) {
+    if (ptr[2] != kProtocolVersion) [[unlikely]] {
         return DecodeResult{ProtocolError::UnsupportedVersion, 0U, {}};
     }
 
     const auto type = static_cast<market::MessageType>(ptr[3]);
     const std::size_t expected_size = expected_payload_size(type);
-    if (expected_size == 0U) {
+    if (expected_size == 0U) [[unlikely]] {
         return DecodeResult{ProtocolError::UnknownMessageType, 0U, {}};
     }
 
     const std::size_t declared_payload_size = static_cast<std::size_t>(ptr[5]);
-    if (declared_payload_size != expected_size) {
+    if (declared_payload_size != expected_size) [[unlikely]] {
         return DecodeResult{ProtocolError::InvalidPayloadLength, 0U, {}};
     }
 
     const std::size_t total_size = kHeaderSize + declared_payload_size + kChecksumSize;
-    if (input.size() < total_size) {
+    if (input.size() < total_size) [[unlikely]] {
         return DecodeResult{ProtocolError::BufferTooSmall, 0U, {}};
     }
 
     const std::size_t checksum_offset = kHeaderSize + declared_payload_size;
     const std::uint32_t expected_crc = read_be32(ptr + checksum_offset);
     const std::uint32_t actual_crc = compute_crc32(input.subspan(0U, checksum_offset));
-    if (actual_crc != expected_crc) {
+    if (actual_crc != expected_crc) [[unlikely]] {
         return DecodeResult{ProtocolError::ChecksumMismatch, 0U, {}};
     }
 
@@ -218,7 +255,7 @@ DecodeResult decode(std::span<const std::uint8_t> input) noexcept {
     switch (type) {
         case market::MessageType::Trade: {
             const std::uint8_t raw_side = payload_ptr[24];
-            if (raw_side > static_cast<std::uint8_t>(market::Side::Sell)) {
+            if (raw_side > static_cast<std::uint8_t>(market::Side::Sell)) [[unlikely]] {
                 return DecodeResult{ProtocolError::InvalidPayloadData, 0U, {}};
             }
             msg.payload.trade = market::TradePayload{
@@ -249,7 +286,7 @@ DecodeResult decode(std::span<const std::uint8_t> input) noexcept {
             return DecodeResult{ProtocolError::UnknownMessageType, 0U, {}};
     }
 
-    if (!market::is_valid_message(msg)) {
+    if (!market::is_valid_message(msg)) [[unlikely]] {
         return DecodeResult{ProtocolError::InvalidPayloadData, 0U, {}};
     }
 
@@ -257,7 +294,7 @@ DecodeResult decode(std::span<const std::uint8_t> input) noexcept {
 }
 
 DecodeResult decode_frame(const EncodedFrame& frame) noexcept {
-    if (frame.length > frame.bytes.size()) {
+    if (frame.length > frame.bytes.size()) [[unlikely]] {
         return DecodeResult{ProtocolError::InvalidPayloadLength, 0U, {}};
     }
     return decode(frame.view());

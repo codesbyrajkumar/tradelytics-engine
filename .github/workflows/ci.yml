@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-and-test:
+    name: Release (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - g++
+          - clang++
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang
+
+      - name: Configure CMake (Release)
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTRADELYTICS_BUILD_TESTS=ON \
+            -DTRADELYTICS_BUILD_BENCHMARKS=ON \
+            -DTRADELYTICS_ENABLE_NATIVE_ARCH=OFF
+
+      - name: Build all targets
+        run: cmake --build build -j
+
+      - name: Run CTest suite
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run CLI smoke checks
+        run: |
+          ./build/tradelytics-engine --version
+          ./build/tradelytics-engine --mode run --queue spsc --messages 20000 --capacity 4096
+          ./build/tradelytics-engine --mode benchmark --quick --csv /tmp/ci_bench.csv --md /tmp/ci_bench.md
+
+  asan-ubsan:
+    name: ASan + UBSan
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+
+      - name: Configure CMake (ASan + UBSan)
+        run: |
+          cmake -S . -B build-asan-ubsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTRADELYTICS_BUILD_TESTS=ON \
+            -DTRADELYTICS_BUILD_BENCHMARKS=OFF \
+            -DTRADELYTICS_ENABLE_ASAN=ON \
+            -DTRADELYTICS_ENABLE_UBSAN=ON \
+            -DTRADELYTICS_ENABLE_NATIVE_ARCH=OFF
+
+      - name: Build test suite
+        run: cmake --build build-asan-ubsan -j
+
+      - name: Run tests under ASan + UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-asan-ubsan --output-on-failure
+
+  tsan:
+    name: ThreadSanitizer
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+
+      - name: Configure CMake (TSan)
+        run: |
+          cmake -S . -B build-tsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTRADELYTICS_BUILD_TESTS=ON \
+            -DTRADELYTICS_BUILD_BENCHMARKS=OFF \
+            -DTRADELYTICS_ENABLE_TSAN=ON \
+            -DTRADELYTICS_ENABLE_NATIVE_ARCH=OFF
+
+      - name: Build test suite
+        run: cmake --build build-tsan -j
+
+      - name: Run tests under TSan
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: setarch $(uname -m) -R ctest --test-dir build-tsan --output-on-failure
+
+  dashboard-and-data-check:
+    name: Dashboard & Benchmark Data Check
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Python syntax and dashboard files
+        run: |
+          test -f dashboard/app.py
+          test -f dashboard/pyproject.toml
+          test -f dashboard/requirements.txt
+          test -f .streamlit/config.toml
+          python3 -m py_compile dashboard/app.py scripts/plot_benchmarks.py
+          if grep -n "use_container_width" dashboard/app.py; then
+            echo "Deprecated use_container_width found in dashboard/app.py"
+            exit 1
+          fi
+
+      - name: Validate committed benchmark CSV
+        run: |
+          python3 - << 'PY'
+          import csv
+          from pathlib import Path
+
+          csv_path = Path("reports/benchmark_results.csv")
+          assert csv_path.exists(), "reports/benchmark_results.csv is missing"
+          with csv_path.open("r", encoding="utf-8", newline="") as f:
+              rows = list(csv.DictReader(f))
+          assert len(rows) > 0, "reports/benchmark_results.csv has no rows"
+          required = {"scenario", "queue_type", "mode", "messages_per_sec", "queue_p50_ns", "e2e_p99_ns"}
+          missing = required - set(rows[0].keys())
+          assert not missing, f"Missing CSV columns: {missing}"
+          print(f"Validated {len(rows)} benchmark rows in {csv_path}")
+          PY

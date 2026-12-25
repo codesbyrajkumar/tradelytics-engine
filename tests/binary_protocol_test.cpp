@@ -12,6 +12,15 @@ namespace {
 using namespace tradelytics::market;
 using namespace tradelytics::protocol;
 
+TEST(BinaryProtocolTest, Crc32MatchesCanonicalIeee8023Vector) {
+    const std::array<std::uint8_t, 9> check_bytes{
+        '1', '2', '3', '4', '5', '6', '7', '8', '9'};
+    EXPECT_EQ(compute_crc32(check_bytes), 0xCBF43926U);
+
+    const std::array<std::uint8_t, 0> empty{};
+    EXPECT_EQ(compute_crc32(empty), 0x00000000U);
+}
+
 TEST(BinaryProtocolTest, RoundTripTradeMessage) {
     MarketMessage original = make_trade(
         42U, 1000000U, 1000250U, 7U, to_fixed_price(245.675), 350U, 987654321U, Side::Sell);

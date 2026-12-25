@@ -63,6 +63,7 @@ find_package(Threads REQUIRED)
 add_library(tradelytics_lib STATIC
     src/core/version.cpp
     src/core/thread_utils.cpp
+    src/core/cli.cpp
     src/market/messages.cpp
     src/market/synthetic_generator.cpp
     src/protocol/binary_protocol.cpp
@@ -117,6 +118,7 @@ if(TRADELYTICS_BUILD_TESTS)
         tests/performance_monitor_test.cpp
         tests/benchmark_runner_test.cpp
         tests/concurrency_stress_test.cpp
+        tests/cli_test.cpp
     )
 
     target_link_libraries(tradelytics_tests

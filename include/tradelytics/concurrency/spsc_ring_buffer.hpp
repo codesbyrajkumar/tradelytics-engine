@@ -36,9 +36,9 @@ public:
 
     [[nodiscard]] bool try_push(const T& item) noexcept(std::is_nothrow_copy_assignable_v<T>) {
         const std::size_t tail = producer_.tail.load(std::memory_order_relaxed);
-        if (tail - producer_.cached_head == capacity_) {
+        if (tail - producer_.cached_head == capacity_) [[unlikely]] {
             producer_.cached_head = consumer_.head.load(std::memory_order_acquire);
-            if (tail - producer_.cached_head == capacity_) {
+            if (tail - producer_.cached_head == capacity_) [[unlikely]] {
                 return false;
             }
         }
@@ -49,9 +49,9 @@ public:
 
     [[nodiscard]] bool try_push(T&& item) noexcept(std::is_nothrow_move_assignable_v<T>) {
         const std::size_t tail = producer_.tail.load(std::memory_order_relaxed);
-        if (tail - producer_.cached_head == capacity_) {
+        if (tail - producer_.cached_head == capacity_) [[unlikely]] {
             producer_.cached_head = consumer_.head.load(std::memory_order_acquire);
-            if (tail - producer_.cached_head == capacity_) {
+            if (tail - producer_.cached_head == capacity_) [[unlikely]] {
                 return false;
             }
         }
@@ -64,7 +64,7 @@ public:
         const T& item,
         BackpressurePolicy policy,
         const std::atomic<bool>& stop_flag) noexcept(std::is_nothrow_copy_assignable_v<T>) {
-        if (try_push(item)) {
+        if (try_push(item)) [[likely]] {
             return PushResult{true, 0U};
         }
         if (policy == BackpressurePolicy::DropNewest) {
@@ -88,9 +88,9 @@ public:
 
     [[nodiscard]] bool try_pop(T& out) noexcept(std::is_nothrow_move_assignable_v<T>) {
         const std::size_t head = consumer_.head.load(std::memory_order_relaxed);
-        if (consumer_.cached_tail == head) {
+        if (consumer_.cached_tail == head) [[unlikely]] {
             consumer_.cached_tail = producer_.tail.load(std::memory_order_acquire);
-            if (consumer_.cached_tail == head) {
+            if (consumer_.cached_tail == head) [[unlikely]] {
                 return false;
             }
         }

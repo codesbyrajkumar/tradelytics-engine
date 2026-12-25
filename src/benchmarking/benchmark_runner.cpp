@@ -38,6 +38,7 @@ PerformanceReport execute_single_run(
     pipe_cfg.producer_cpu_core = scenario.producer_cpu_core;
     pipe_cfg.consumer_cpu_core = scenario.consumer_cpu_core;
     pipe_cfg.track_queue_depth = scenario.measure_latency;
+    pipe_cfg.enable_timestamps = scenario.measure_latency;
 
     pipeline::MarketDataPipeline<QueueTemplate> pipe(pipe_cfg);
     analytics::MicrostructureEngine analytics_engine(
